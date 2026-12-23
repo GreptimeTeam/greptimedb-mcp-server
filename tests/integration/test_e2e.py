@@ -6,6 +6,7 @@ scopes cannot be unwound from pytest-asyncio's finalization task.
 
 import json
 from datetime import datetime, timedelta, timezone
+from uuid import uuid4
 
 import pytest
 from mcp import MCPError
@@ -80,14 +81,47 @@ async def test_execute_sql_limit_truncates(seed):
 
 async def test_read_only_server_blocks_ddl(seed, db):
     async with stdio_session() as client:
-        output = await call_text(
-            client, "execute_sql", {"query": f"DROP TABLE {METRICS_TABLE}"}
+        result = await client.call_tool(
+            "execute_sql", {"query": f"DROP TABLE {METRICS_TABLE}"}
         )
-    assert "Dangerous operation blocked" in output
+    assert result.is_error is True
+    assert "Dangerous operation blocked" in result.content[0].text
 
     cursor = db.cursor()
     cursor.execute(f"SHOW TABLES LIKE '{METRICS_TABLE}'")
     assert cursor.fetchall(), "security gate let the DROP through"
+
+
+@pytest.mark.parametrize("budget", [128, 1024])
+async def test_execute_sql_missing_table_reports_error(seed, budget):
+    table = f"mcp_missing_table_{uuid4().hex}"
+    async with stdio_session(**{"--max-result-bytes": str(budget)}) as client:
+        result = await client.call_tool(
+            "execute_sql", {"query": f"SELECT * FROM {table}", "format": "json"}
+        )
+
+    assert result.is_error is True
+    text = result.content[0].text
+    assert "Error executing query:" in text
+    assert len(text.encode("utf-8")) <= budget
+    if budget == 128:
+        assert text.endswith("[truncated]")
+    else:
+        assert table in text
+
+
+async def test_execute_sql_empty_result_succeeds(seed):
+    async with stdio_session() as client:
+        result = await client.call_tool(
+            "execute_sql",
+            {"query": f"SELECT * FROM {METRICS_TABLE} WHERE false", "format": "json"},
+        )
+
+    assert result.is_error is False
+    payload = json.loads(result.content[0].text)
+    assert payload["data"] == []
+    assert payload["row_count"] == 0
+    assert payload["truncated"] is False
 
 
 async def test_allow_write_permits_ddl(seed, db):
