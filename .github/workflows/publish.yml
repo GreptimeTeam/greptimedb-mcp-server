@@ -31,7 +31,7 @@ jobs:
       id-token: write
       contents: read
     env:
-      MCP_PUBLISHER_VERSION: v1.8.1
+      MCP_PUBLISHER_VERSION: v1.8.41
     steps:
       - uses: actions/checkout@v4
       - name: Install cosign
