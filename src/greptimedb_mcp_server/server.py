@@ -401,6 +401,11 @@ def tool(**tool_kwargs):
             start_time = time.time()
             try:
                 result = await fn(**arguments)
+            except ToolError as e:
+                _audit(name, arguments, start_time, e)
+                raise ToolError(
+                    truncate_to_budget(str(e), get_state().max_result_bytes, "output")
+                ) from e
             except ValueError as e:
                 _audit(name, arguments, start_time, e)
                 raise ToolError(str(e)) from e
@@ -529,7 +534,7 @@ def _process_query_result(result: dict, format: str, elapsed_ms: float) -> str:
         return result["text"]
 
     if result["type"] == "error":
-        return f"Error: {result['message']}"
+        raise ToolError(result["message"])
 
     if result["type"] == "modify":
         return f"Query executed successfully. Rows affected: {result['rowcount']}"
@@ -608,7 +613,10 @@ def _execute_query(state: AppState, query: str, limit: int) -> dict:
                 }
 
             if keywords[:1] and keywords[0] in READ_STATEMENT_KEYWORDS:
-                return {"type": "error", "message": "Query returned no results"}
+                return {
+                    "type": "error",
+                    "message": "Read query returned no result-set metadata",
+                }
 
             conn.commit()
             return {"type": "modify", "rowcount": cursor.rowcount}
@@ -654,7 +662,7 @@ async def execute_sql(
     if not state.allow_write:
         is_dangerous, reason = security_gate(query=query)
         if is_dangerous:
-            return f"Error: Dangerous operation blocked: {reason}"
+            raise ToolError(f"Dangerous operation blocked: {reason}")
 
     start_time = time.time()
 
@@ -665,7 +673,7 @@ async def execute_sql(
 
     except Error as e:
         logger.error(f"Error executing SQL '{query}': {e}")
-        return f"Error executing query: {str(e)}"
+        raise ToolError(f"Error executing query: {str(e)}") from e
 
 
 @tool()
@@ -1200,7 +1208,7 @@ async def execute_tql(
 
     is_dangerous, reason = security_gate(tql)
     if is_dangerous:
-        return f"Error: Dangerous operation blocked: {reason}"
+        raise ToolError(f"Dangerous operation blocked: {reason}")
 
     start_time = time.time()
 
@@ -1233,7 +1241,7 @@ async def execute_tql(
 
     except Error as e:
         logger.error(f"Error executing TQL '{tql}': {e}")
-        return f"Error executing TQL: {str(e)}"
+        raise ToolError(f"Error executing TQL: {str(e)}") from e
 
 
 @tool()
@@ -1324,7 +1332,7 @@ async def query_range(
 
     is_dangerous, reason = security_gate(query=query)
     if is_dangerous:
-        return f"Error: Dangerous operation blocked: {reason}"
+        raise ToolError(f"Dangerous operation blocked: {reason}")
 
     start_time = time.time()
 
@@ -1352,7 +1360,7 @@ async def query_range(
 
     except Error as e:
         logger.error(f"Error executing range query '{query}': {e}")
-        return f"Error executing range query: {str(e)}"
+        raise ToolError(f"Error executing range query: {str(e)}") from e
 
 
 @tool()
@@ -1407,7 +1415,7 @@ async def explain_query(
 
     is_dangerous, reason = security_gate(explain_query_str)
     if is_dangerous:
-        return f"Error: Dangerous operation blocked: {reason}"
+        raise ToolError(f"Dangerous operation blocked: {reason}")
 
     def _sync_explain():
         with state.get_connection() as conn:
@@ -1427,7 +1435,7 @@ async def explain_query(
         return await asyncio.to_thread(_sync_explain)
     except Error as e:
         logger.error(f"Error explaining query '{query}': {e}")
-        return f"Error explaining query: {str(e)}"
+        raise ToolError(f"Error explaining query: {str(e)}") from e
 
 
 @mcp.resource("greptime://{table}/data")
