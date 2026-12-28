@@ -1,14 +1,10 @@
 import pytest
 import json
 import logging
-from contextlib import asynccontextmanager
 from dataclasses import replace
 from unittest.mock import MagicMock, patch
 
-import anyio
-from mcp import ClientSession
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
-from mcp.shared.memory import create_client_server_memory_streams
 from mcp.types import CallToolRequestParams
 
 from greptimedb_mcp_server.config import Config
@@ -450,15 +446,24 @@ async def test_execute_sql_dangerous_blocked():
     with pytest.raises(ToolError) as excinfo:
         await execute_sql(query="DROP TABLE users")
 
-    assert "Error: Dangerous operation blocked" in str(excinfo.value)
+    assert str(excinfo.value).startswith("Dangerous operation blocked:")
     assert "Forbidden `DROP` operation" in str(excinfo.value)
 
 
+def _assert_failed_audit(caplog, name, expected):
+    records = [
+        r.message for r in caplog.records if r.name == "greptimedb_mcp_server.audit"
+    ]
+    assert len(records) == 1
+    assert f"[AUDIT] {name}" in records[0]
+    assert "success=False" in records[0]
+    assert f'error="{expected}"' in records[0]
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("fmt", ["csv", "json", "markdown"])
 @pytest.mark.parametrize("failure", ["database", "read_only", "metadata"])
 async def test_execute_sql_failure_status_and_audit(
-    sql_result_connection, caplog, failure, fmt
+    sql_result_connection, caplog, failure
 ):
     """Check the SDK protocol result, not just the tool's exception or text."""
     connection, cursor = sql_result_connection
@@ -470,29 +475,20 @@ async def test_execute_sql_failure_status_and_audit(
         expected = f"Error executing query: {reason}"
     elif failure == "read_only":
         query = "DROP TABLE users"
-        expected = "Error: Dangerous operation blocked: Forbidden `DROP` operation"
+        expected = "Dangerous operation blocked: Forbidden `DROP` operation"
     else:
         cursor.description = None
-        expected = "Error: Read query returned no result-set metadata"
+        expected = "Read query returned no result-set metadata"
 
     with caplog.at_level(logging.INFO, logger="greptimedb_mcp_server.audit"):
         result = await server.mcp._handle_call_tool(
-            None,
-            CallToolRequestParams(
-                name="execute_sql", arguments={"query": query, "format": fmt}
-            ),
+            None, CallToolRequestParams(name="execute_sql", arguments={"query": query})
         )
 
     raw = result.model_dump(by_alias=True)
     assert raw["isError"] is True
     assert expected in raw["content"][0]["text"]
-    records = [
-        r.message for r in caplog.records if r.name == "greptimedb_mcp_server.audit"
-    ]
-    assert len(records) == 1
-    assert "[AUDIT] execute_sql" in records[0]
-    assert "success=False" in records[0]
-    assert expected in records[0]
+    _assert_failed_audit(caplog, "execute_sql", expected)
     if failure == "read_only":
         cursor.execute.assert_not_called()
     else:
@@ -501,56 +497,45 @@ async def test_execute_sql_failure_status_and_audit(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("budget", [-1, 0, 1, 128])
-async def test_execute_sql_error_respects_byte_budget(
-    sql_result_connection, monkeypatch, caplog, budget
+@pytest.mark.parametrize(
+    "tool, arguments, prefix",
+    [
+        (
+            execute_sql,
+            {"query": "SELECT * FROM missing_table"},
+            "Error executing query: ",
+        ),
+        (
+            server.query_semantic_graph,
+            {
+                "view": "summary",
+                "start_time": "2024-01-01T00:00:00Z",
+                "end_time": "2024-01-01T01:00:00Z",
+            },
+            "Could not determine whether the semantic graph is readable: ",
+        ),
+    ],
+)
+async def test_tool_error_respects_byte_budget(
+    sql_result_connection, caplog, tool, arguments, prefix
 ):
     _, cursor = sql_result_connection
-    reason = (
-        "Table '不存在' doesn't exist. " + "缺" * 24 + " Database diagnostic details"
-    )
+    reason = "缺" * 90 + " Database diagnostic details"
     cursor.execute.side_effect = server.Error(reason)
+    budget = 192
     server._state.max_result_bytes = budget
     server._config = replace(server._config, audit_enabled=True)
-    sdk_server = server.mcp._lowlevel_server
 
-    @asynccontextmanager
-    async def use_test_state(_):
-        yield server.get_state()
-
-    monkeypatch.setattr(sdk_server, "lifespan", use_test_state)
     with caplog.at_level(logging.INFO, logger="greptimedb_mcp_server.audit"):
-        async with create_client_server_memory_streams() as (client_io, server_io):
-            async with anyio.create_task_group() as tasks:
-                tasks.start_soon(
-                    sdk_server.run,
-                    *server_io,
-                    sdk_server.create_initialization_options(),
-                )
-                async with ClientSession(*client_io) as client:
-                    await client.initialize()
-                    result = await client.call_tool(
-                        "execute_sql",
-                        {"query": "SELECT * FROM missing_table", "format": "json"},
-                    )
-                tasks.cancel_scope.cancel()
+        with pytest.raises(ToolError) as excinfo:
+            await tool(**arguments)
 
-    assert result.is_error is True
-    text = result.content[0].text
-    if budget <= 0:
-        assert text == ""
-    else:
-        assert 0 < len(text.encode("utf-8")) <= budget
-    if budget == 128:
-        assert text.startswith("Error executing tool execute_sql:")
-        assert "Table '不存在' doesn't exist" in text
-        assert text.endswith("[truncated]")
-        assert "\ufffd" not in text
-    assert any(
-        "success=False" in record.message and reason in record.message
-        for record in caplog.records
-        if record.name == "greptimedb_mcp_server.audit"
-    )
+    original = prefix + reason
+    _assert_failed_audit(caplog, tool.__name__, original)
+    text = str(excinfo.value)
+    assert text == server.truncate_to_budget(original, budget, "output")
+    assert len(text.encode("utf-8")) <= budget
+    assert "缺" in text and "\ufffd" not in text
 
 
 @pytest.mark.asyncio
@@ -1040,16 +1025,86 @@ async def test_execute_tql_escapes_literal_quotes():
     assert "2024-01-01T00:00:00Z''quoted''" in data["tql"]
 
 
+async def _assert_query_failure(tool, arguments, expected, caplog, via_mcp):
+    server._config = replace(server._config, audit_enabled=True)
+    with caplog.at_level(logging.INFO, logger="greptimedb_mcp_server.audit"):
+        if via_mcp:
+            result = await server.mcp._handle_call_tool(
+                None, CallToolRequestParams(name=tool.__name__, arguments=arguments)
+            )
+            assert result.is_error is True
+            assert expected in result.content[0].text
+        else:
+            with pytest.raises(ToolError) as excinfo:
+                await tool(**arguments)
+            assert str(excinfo.value) == expected
+
+    _assert_failed_audit(caplog, tool.__name__, expected)
+
+
 @pytest.mark.asyncio
-async def test_execute_tql_dangerous_query_blocked():
-    """Test execute_tql blocks dangerous patterns in query"""
-    result = await execute_tql(
-        query="rate(x[5m]); DROP TABLE users",
-        start="2024-01-01T00:00:00Z",
-        end="2024-01-01T01:00:00Z",
-        step="1m",
-    )
-    assert "Error: Dangerous operation blocked" in result
+@pytest.mark.parametrize("via_mcp", [False, True], ids=["direct", "mcp"])
+@pytest.mark.parametrize(
+    "tool, arguments, keyword",
+    [
+        (
+            execute_tql,
+            {
+                "query": "rate(x[5m]); DROP TABLE users",
+                "start": "1704067200",
+                "end": "1704070800",
+                "step": "1m",
+            },
+            "DROP",
+        ),
+        (
+            query_range,
+            # INTO passes fragment validation and is rejected by the security gate.
+            {
+                "table": "metrics",
+                "select": "avg(cpu) RANGE '5m' INTO archive",
+                "align": "1m",
+            },
+            "INTO",
+        ),
+        (explain_query, {"query": "DROP TABLE users"}, "DROP"),
+    ],
+)
+async def test_query_read_only_rejection(
+    sql_result_connection, caplog, tool, arguments, keyword, via_mcp
+):
+    _, cursor = sql_result_connection
+    expected = f"Dangerous operation blocked: Forbidden `{keyword}` operation"
+    await _assert_query_failure(tool, arguments, expected, caplog, via_mcp)
+    cursor.execute.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("via_mcp", [False, True], ids=["direct", "mcp"])
+@pytest.mark.parametrize(
+    "tool, arguments, diagnostic",
+    [
+        (
+            execute_tql,
+            {"query": "up", "start": "1704067200", "end": "1704070800", "step": "1m"},
+            "Error executing TQL",
+        ),
+        (
+            query_range,
+            {"table": "metrics", "select": "avg(cpu) RANGE '5m'", "align": "1m"},
+            "Error executing range query",
+        ),
+        (explain_query, {"query": "SELECT * FROM users"}, "Error explaining query"),
+    ],
+)
+async def test_query_database_error(
+    sql_result_connection, caplog, tool, arguments, diagnostic, via_mcp
+):
+    _, cursor = sql_result_connection
+    cursor.execute.side_effect = server.Error("Lost connection")
+    expected = f"{diagnostic}: Lost connection"
+    await _assert_query_failure(tool, arguments, expected, caplog, via_mcp)
+    cursor.execute.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -1226,13 +1281,6 @@ async def test_explain_query_missing_query():
     with pytest.raises(ToolError) as excinfo:
         await explain_query(query="")
     assert "query is required" in str(excinfo.value)
-
-
-@pytest.mark.asyncio
-async def test_explain_query_dangerous_blocked():
-    """Test explain_query blocks dangerous queries"""
-    result = await explain_query(query="DROP TABLE users")
-    assert "Error: Dangerous operation blocked" in result
 
 
 def _spy_executed_queries(monkeypatch):

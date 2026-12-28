@@ -44,7 +44,6 @@ from urllib.parse import quote
 
 import aiohttp
 from pydantic import Field
-from mcp.server.context import CallNext, HandlerResult, ServerRequestContext
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ResourceError, ToolError
 from mcp.server.transport_security import TransportSecuritySettings
@@ -358,39 +357,10 @@ async def lifespan(mcp: MCPServer):
             await _state.http_session.close()
 
 
-async def _bound_sql_error(
-    ctx: ServerRequestContext[AppState], call_next: CallNext
-) -> HandlerResult:
-    """Limit SQL error text after the SDK has added its tool-name prefix."""
-    result = await call_next(ctx)
-    if (
-        ctx.method != "tools/call"
-        or ctx.params is None
-        or ctx.params.get("name") != "execute_sql"
-        or not isinstance(result, dict)
-        or not result.get("isError")
-    ):
-        return result
-
-    budget = max(0, ctx.lifespan_context.max_result_bytes)
-    notice = b" [truncated]"
-    if budget <= len(notice):
-        notice = b""
-    for block in result["content"]:
-        if block["type"] == "text":
-            text = block["text"].encode("utf-8")
-            if len(text) > budget:
-                block["text"] = (text[: budget - len(notice)] + notice).decode(
-                    "utf-8", errors="ignore"
-                )
-    return result
-
-
 mcp = MCPServer(
     "greptimedb_mcp_server",
     instructions="GreptimeDB MCP Server - provides secure read-only access to GreptimeDB",
     lifespan=lifespan,
-    middleware=[_bound_sql_error],
 )
 
 
@@ -431,6 +401,11 @@ def tool(**tool_kwargs):
             start_time = time.time()
             try:
                 result = await fn(**arguments)
+            except ToolError as e:
+                _audit(name, arguments, start_time, e)
+                raise ToolError(
+                    truncate_to_budget(str(e), get_state().max_result_bytes, "output")
+                ) from e
             except ValueError as e:
                 _audit(name, arguments, start_time, e)
                 raise ToolError(str(e)) from e
@@ -559,7 +534,7 @@ def _process_query_result(result: dict, format: str, elapsed_ms: float) -> str:
         return result["text"]
 
     if result["type"] == "error":
-        raise ToolError(f"Error: {result['message']}")
+        raise ToolError(result["message"])
 
     if result["type"] == "modify":
         return f"Query executed successfully. Rows affected: {result['rowcount']}"
@@ -687,7 +662,7 @@ async def execute_sql(
     if not state.allow_write:
         is_dangerous, reason = security_gate(query=query)
         if is_dangerous:
-            raise ToolError(f"Error: Dangerous operation blocked: {reason}")
+            raise ToolError(f"Dangerous operation blocked: {reason}")
 
     start_time = time.time()
 
@@ -1233,7 +1208,7 @@ async def execute_tql(
 
     is_dangerous, reason = security_gate(tql)
     if is_dangerous:
-        return f"Error: Dangerous operation blocked: {reason}"
+        raise ToolError(f"Dangerous operation blocked: {reason}")
 
     start_time = time.time()
 
@@ -1266,7 +1241,7 @@ async def execute_tql(
 
     except Error as e:
         logger.error(f"Error executing TQL '{tql}': {e}")
-        return f"Error executing TQL: {str(e)}"
+        raise ToolError(f"Error executing TQL: {str(e)}") from e
 
 
 @tool()
@@ -1357,7 +1332,7 @@ async def query_range(
 
     is_dangerous, reason = security_gate(query=query)
     if is_dangerous:
-        return f"Error: Dangerous operation blocked: {reason}"
+        raise ToolError(f"Dangerous operation blocked: {reason}")
 
     start_time = time.time()
 
@@ -1385,7 +1360,7 @@ async def query_range(
 
     except Error as e:
         logger.error(f"Error executing range query '{query}': {e}")
-        return f"Error executing range query: {str(e)}"
+        raise ToolError(f"Error executing range query: {str(e)}") from e
 
 
 @tool()
@@ -1440,7 +1415,7 @@ async def explain_query(
 
     is_dangerous, reason = security_gate(explain_query_str)
     if is_dangerous:
-        return f"Error: Dangerous operation blocked: {reason}"
+        raise ToolError(f"Dangerous operation blocked: {reason}")
 
     def _sync_explain():
         with state.get_connection() as conn:
@@ -1460,7 +1435,7 @@ async def explain_query(
         return await asyncio.to_thread(_sync_explain)
     except Error as e:
         logger.error(f"Error explaining query '{query}': {e}")
-        return f"Error explaining query: {str(e)}"
+        raise ToolError(f"Error explaining query: {str(e)}") from e
 
 
 @mcp.resource("greptime://{table}/data")

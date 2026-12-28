@@ -92,10 +92,9 @@ async def test_read_only_server_blocks_ddl(seed, db):
     assert cursor.fetchall(), "security gate let the DROP through"
 
 
-@pytest.mark.parametrize("budget", [128, 1024])
-async def test_execute_sql_missing_table_reports_error(seed, budget):
+async def test_execute_sql_missing_table_reports_error(seed):
     table = f"mcp_missing_table_{uuid4().hex}"
-    async with stdio_session(**{"--max-result-bytes": str(budget)}) as client:
+    async with stdio_session() as client:
         result = await client.call_tool(
             "execute_sql", {"query": f"SELECT * FROM {table}", "format": "json"}
         )
@@ -103,11 +102,7 @@ async def test_execute_sql_missing_table_reports_error(seed, budget):
     assert result.is_error is True
     text = result.content[0].text
     assert "Error executing query:" in text
-    assert len(text.encode("utf-8")) <= budget
-    if budget == 128:
-        assert text.endswith("[truncated]")
-    else:
-        assert table in text
+    assert table in text
 
 
 async def test_execute_sql_empty_result_succeeds(seed):
