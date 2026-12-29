@@ -251,6 +251,24 @@ def test_config_max_result_bytes_from_env():
             assert Config.from_env_arguments().max_result_bytes == 4096
 
 
+@pytest.mark.parametrize("env_value", ["0", "-1", "abc"])
+def test_config_max_result_bytes_rejects_invalid_env_value(env_value):
+    with patch.dict(
+        os.environ, {"GREPTIMEDB_MAX_RESULT_BYTES": env_value}, clear=True
+    ):
+        with patch("sys.argv", ["script_name"]):
+            with pytest.raises(SystemExit):
+                Config.from_env_arguments()
+
+
+@pytest.mark.parametrize("cli_value", ["0", "-1", "abc"])
+def test_config_max_result_bytes_rejects_invalid_cli_value(cli_value):
+    with patch.dict(os.environ, {}, clear=True):
+        with patch("sys.argv", ["script_name", "--max-result-bytes", cli_value]):
+            with pytest.raises(SystemExit):
+                Config.from_env_arguments()
+
+
 class TestParseCommaSeparated:
     """Tests for _parse_comma_separated helper function."""
 
