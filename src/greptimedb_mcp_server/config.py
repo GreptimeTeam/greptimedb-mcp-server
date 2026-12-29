@@ -264,12 +264,14 @@ class Config:
 
         parser.add_argument(
             "--max-result-bytes",
-            type=int,
+            type=_parse_positive_int,
             help=(
                 "Byte budget for a single tool result; larger results are "
                 f"truncated with a notice (default: {DEFAULT_MAX_RESULT_BYTES})"
             ),
-            default=os.getenv("GREPTIMEDB_MAX_RESULT_BYTES", DEFAULT_MAX_RESULT_BYTES),
+            default=os.getenv(
+                "GREPTIMEDB_MAX_RESULT_BYTES", str(DEFAULT_MAX_RESULT_BYTES)
+            ),
         )
 
         parser.add_argument(

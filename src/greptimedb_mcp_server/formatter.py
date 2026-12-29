@@ -24,6 +24,13 @@ def truncate_to_budget(text: str, budget: int, fmt: str) -> str:
         f"\n\n[truncated: the result was {len(encoded)} bytes, over the "
         f"{budget}-byte budget, and was cut here. It is no longer valid {fmt}.]"
     )
+    if len(notice.encode("utf-8")) >= budget:
+        # The full notice alone would break a small budget, which is the one
+        # thing this backstop must not do. Fall back to a short notice, and
+        # to a prefix of it when even that does not fit.
+        notice = "\n\n[truncated]"
+        if len(notice) > budget:
+            return notice.strip()[: max(0, budget)]
     keep = max(0, budget - len(notice.encode("utf-8")))
     # errors="ignore" drops a multi-byte character the cut landed inside.
     return encoded[:keep].decode("utf-8", errors="ignore") + notice

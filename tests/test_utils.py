@@ -573,6 +573,16 @@ def test_truncate_to_budget_does_not_split_a_character():
     result.encode("utf-8").decode("utf-8")  # raises if a character was split
 
 
+@pytest.mark.parametrize("budget", [0, 1, 10, 50, 100])
+def test_truncate_to_budget_holds_a_small_budget(budget):
+    """The truncation notice itself must not push the result over budget."""
+    result = truncate_to_budget("x" * 1000, budget, "json")
+
+    assert len(result.encode("utf-8")) <= budget
+    if budget >= len("[truncated]"):
+        assert "truncated" in result
+
+
 def test_budget_backstop_does_not_invent_tool_parameters():
     result = truncate_to_budget("x" * 1000, 300, "json")
     assert "truncated" in result
