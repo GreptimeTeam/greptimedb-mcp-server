@@ -66,6 +66,7 @@ def setup_state():
         "database": config.database,
         "time_zone": config.time_zone,
         "read_timeout": config.query_read_timeout,
+        "connection_timeout": config.connection_timeout,
     }
     pool_config = {
         "pool_name": "greptimedb_pool",
@@ -91,16 +92,19 @@ def setup_state():
 
 
 @pytest.mark.asyncio
-async def test_lifespan_passes_query_read_timeout_to_connection_pool():
+async def test_lifespan_passes_timeouts_to_connection_pool():
     config = replace(
         server.get_config(),
         query_read_timeout=45,
+        connection_timeout=15,
     )
 
     with patch.object(server, "get_config", return_value=config):
         async with server.lifespan(server.mcp) as state:
             assert state.db_config["read_timeout"] == 45
             assert state.pool_config["read_timeout"] == 45
+            assert state.db_config["connection_timeout"] == 15
+            assert state.pool_config["connection_timeout"] == 15
 
 
 @pytest.fixture

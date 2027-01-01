@@ -110,6 +110,7 @@ GREPTIMEDB_TIMEZONE=UTC        # Session timezone
 GREPTIMEDB_HTTP_PORT=4000      # HTTP API port for pipeline/dashboard management
 GREPTIMEDB_HTTP_PROTOCOL=http  # HTTP protocol (http/https)
 GREPTIMEDB_POOL_SIZE=5         # Connection pool size
+GREPTIMEDB_CONNECTION_TIMEOUT=10 # Seconds to wait for a database connection
 GREPTIMEDB_MASK_ENABLED=true   # Enable sensitive data masking
 GREPTIMEDB_MASK_PATTERNS=      # Additional patterns (comma-separated)
 GREPTIMEDB_AUDIT_ENABLED=true  # Enable audit logging
