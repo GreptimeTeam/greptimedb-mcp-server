@@ -4,6 +4,7 @@ import os
 
 DEFAULT_MAX_RESULT_BYTES = 1024 * 1024
 DEFAULT_QUERY_READ_TIMEOUT = 30
+DEFAULT_CONNECTION_TIMEOUT = 10
 
 
 @dataclass
@@ -114,6 +115,7 @@ class Config:
     differ in what they accept, so this is configurable.
     """
     query_read_timeout: int = DEFAULT_QUERY_READ_TIMEOUT
+    connection_timeout: int = DEFAULT_CONNECTION_TIMEOUT
 
     @staticmethod
     def from_env_arguments() -> "Config":
@@ -282,6 +284,15 @@ class Config:
             ),
         )
 
+        parser.add_argument(
+            "--connection-timeout",
+            type=_parse_positive_int,
+            help="Database connection timeout in seconds (default: 10)",
+            default=os.getenv(
+                "GREPTIMEDB_CONNECTION_TIMEOUT", str(DEFAULT_CONNECTION_TIMEOUT)
+            ),
+        )
+
         args = parser.parse_args()
 
         return Config(
@@ -305,6 +316,7 @@ class Config:
             allowed_origins=_parse_comma_separated(args.allowed_origins),
             max_result_bytes=args.max_result_bytes,
             query_read_timeout=args.query_read_timeout,
+            connection_timeout=args.connection_timeout,
         )
 
 

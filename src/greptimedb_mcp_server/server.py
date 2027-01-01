@@ -306,6 +306,7 @@ async def lifespan(mcp: MCPServer):
         "database": config.database,
         "time_zone": config.time_zone,
         "read_timeout": config.query_read_timeout,
+        "connection_timeout": config.connection_timeout,
     }
     pool_config = {
         "pool_name": "greptimedb_pool",
